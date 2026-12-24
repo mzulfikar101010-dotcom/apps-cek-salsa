@@ -356,6 +356,7 @@ input[type=text].pf-in.w{width:100%;text-align:left}
         <button class="tab" data-tab="laporan" data-tip="Laporan keuangan: uang cair, potongan, uang bersih">Laporan</button>
         <button class="tab" data-tab="saldo" data-tip="Saldo: uang cair dikurangi pengembalian dan transfer">Saldo</button>
         <button class="tab" data-tab="profit" data-tip="Hitung profit per kelompok barang">Profit</button>
+        <button class="tab" data-tab="tagihan" data-tip="Pembayaran tagihan (saldo negatif): hanya dicatat, tidak masuk hitungan mana pun">Tagihan saldo negatif <span id="nTagihan"></span></button>
       </div>
       <button class="ib primary" id="btnExcel" data-tip="Unduh semua tabel sebagai file Excel"><i data-ic="download"></i> Excel</button>
     </div>
@@ -365,6 +366,7 @@ input[type=text].pf-in.w{width:100%;text-align:left}
     <div id="report" style="display:none"></div>
     <div id="profit" style="display:none"></div>
     <div id="saldo" style="display:none"></div>
+    <div id="tagihan" style="display:none"></div>
 
   </div>
 </div>
@@ -559,6 +561,29 @@ function parseOrders(rows,h){
   state.orders=snapMerge(state.orders,map);
 }
 
+/* ---------- pembayaran tagihan (saldo negatif) ----------
+   Baris ini tidak punya pesanan terkait di file income, jadi tidak bisa dilacak dari order atau owner mana.
+   Dipisah di rebuild() sebelum masuk state.rows & buku saldo: hanya dicatat di tab sendiri, TIDAK ikut hitungan apa pun. */
+const isTagihan=i=>/pembayaran tagihan.*saldo negatif/i.test(i.jenis||'');
+const tagihanList=()=>(state.tagihan||[]).filter(t=>(!rpPay.from||(t.tglBayar&&t.tglBayar>=rpPay.from))&&(!rpPay.to||(t.tglBayar&&t.tglBayar<=rpPay.to)))
+  .sort((a,b)=>(b.tglBayar||'').localeCompare(a.tglBayar||'')||a.id.localeCompare(b.id));
+const tagihanSum=l=>l.reduce((a,t)=>a+t.pay,0);
+function renderTagihan(){
+  const l=tagihanList(),th=(t,c)=>`<th class="${c||''}" style="cursor:default">${t}</th>`;
+  let h=`<div class="rnote">${esc(periodText())}. Hanya catatan: <b>tidak dihitung</b> di uang cair, potongan, uang bersih, laporan, profit, maupun saldo, karena file income tidak menyebut tagihan ini dari pesanan mana. Daftarnya sama untuk owner 1 dan owner 2, dan hanya mengikuti filter tanggal pembayaran.</div>`;
+  h+=`<div class="tablewrap"><table style="min-width:0"><thead><tr>${th('ID tagihan')}${th('Jenis transaksi')}${th('Tgl bayar')}${th('Nominal','num')}</tr></thead><tbody>`;
+  h+=l.map(t=>`<tr><td class="id">${esc(t.id)}</td><td>${esc(t.jenis)}</td><td>${showDate(t.tglBayar)||'-'}</td><td class="num">${rp(t.pay)}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Tidak ada pembayaran tagihan (saldo negatif) pada data ini.</td></tr>';
+  if(l.length)h+=`<tr><td colspan="3"><b>TOTAL (${l.length} tagihan, tidak dihitung)</b></td><td class="num"><b>${rp(tagihanSum(l))}</b></td></tr>`;
+  $('tagihan').innerHTML=h+'</tbody></table></div>';
+  $('pager').innerHTML='';
+}
+function tagihanAoa(){
+  const l=tagihanList();
+  return [['ID Tagihan','Jenis Transaksi','Tanggal Pembayaran','Nominal','Keterangan'],
+    ...l.map(t=>[t.id,t.jenis,t.tglBayar,t.pay,'Hanya dicatat, tidak dihitung']),
+    ['TOTAL (tidak dihitung)','','',tagihanSum(l),'']];
+}
+
 /* ---------- gabung data ---------- */
 function classify(r,isOrder){
   r.statusAsli=r.status;r.ket='';r.kel='nol';r.konv=false;r.kirim=false;
@@ -579,8 +604,10 @@ function rebuild(){
   const inc=state.income,ord=state.orders;
   if(!inc&&!ord){return}
   const rows=[];let skipAdj=0;
+  state.tagihan=[];
   if(inc){
     for(const [id,i] of inc){
+      if(isTagihan(i)){state.tagihan.push(i);continue}   // hanya dicatat di tab Tagihan saldo negatif
       const o=ord?ord.get(id):null;
       let status,produk;
       const isAdj=!!(i.jenis&&i.jenis!=='Pesanan'); // mis. Penggantian dana oleh platform: tetap dihitung walau tanpa pesanan di file
@@ -695,16 +722,19 @@ function render(){
   $('cEst').textContent=rp(f.reduce((a,r)=>a+(r.kirim?r.bayar:0),0));
   $('cTdk').textContent=rp(f.reduce((a,r)=>a+tdkOf(r),0));
   $('cAdj').textContent=rp(f.reduce((a,r)=>a+(r.adj&&r.kel!=='est'?r.bayar:0),0));
-  const rep=state.tab==='laporan',pro=state.tab==='profit',sal=state.tab==='saldo';
+  const rep=state.tab==='laporan',pro=state.tab==='profit',sal=state.tab==='saldo',tag=state.tab==='tagihan';
   $('report').style.display=rep?'block':'none';
   $('profit').style.display=pro?'block':'none';
   $('saldo').style.display=sal?'block':'none';
-  document.querySelector('.tablewrap').style.display=(rep||pro||sal)?'none':'';
+  $('tagihan').style.display=tag?'block':'none';
+  const nTag=tagihanList().length;$('nTagihan').textContent=nTag?'('+nTag+')':'';
+  document.querySelector('.tablewrap').style.display=(rep||pro||sal||tag)?'none':'';
   if(state.tab==='detail')renderDetail();
   else if(state.tab==='produk')renderGroup('produk');
   else if(rep)renderReport();
   else if(pro)renderProfit();
   else if(sal){lgRender();$('pager').innerHTML=''}
+  else if(tag)renderTagihan();
   else renderGroup('tanggal');
 }
 function renderDetail(){
@@ -799,6 +829,7 @@ function renderReport(){
     row('Info: sudah termasuk di uang cair, pesanan berstatus lain (Cancel/Return dll) tapi uang positif',R.nKonv+' order',rp(R.konv),'info')+
     row('Info: sudah termasuk di uang cair, penggantian dana oleh platform',R.nAdj+' transaksi',rp(R.adj),'info')+
     row('Info: sudah termasuk di uang cair, status pesanan masih Dikirim',R.nKirim+' order',rp(R.kirim),'info')+
+    row('Info, tidak dihitung: pembayaran tagihan (saldo negatif), lihat tab Tagihan saldo negatif',tagihanList().length+' tagihan',rp(tagihanSum(tagihanList())),'info')+
     `</tbody></table></div>`;
   h+=`<h3 class="rh">Rincian potongan negatif (tidak masuk uang cair, mengurangi uang bersih)</h3>`;
   h+=R.negRows.length?listTable(R.negRows):`<div class="rnote">Tidak ada nominal negatif pada data ini.</div>`;
@@ -1360,6 +1391,7 @@ function reportAoa(){
     ['Info: sudah termasuk di uang cair, status lain (Cancel/Return dll) tapi uang positif',E,R.nKonv+' order',R.konv,E,E,E],
     ['Info: sudah termasuk di uang cair, penggantian dana oleh platform',E,R.nAdj+' transaksi',R.adj,E,E,E],
     ['Info, tidak dihitung: estimasi pesanan Dikirim (belum cair)',E,R.nEst+' order',R.est,E,E,E],
+    ['Info, tidak dihitung: pembayaran tagihan (saldo negatif)',E,tagihanList().length+' tagihan',tagihanSum(tagihanList()),E,E,E],
     b,
     ['RINCIAN POTONGAN NEGATIF',E,E,E,E,E,E],H,...lst(R.negRows),
     b,
@@ -1379,6 +1411,8 @@ $('btnExcel').addEventListener('click',()=>{
   XLSX.utils.book_append_sheet(wb,ws3,'Laporan Keuangan');
   const ws4=XLSX.utils.aoa_to_sheet(profitAoa());ws4['!cols']=[{wch:60},{wch:14},{wch:20},{wch:18},{wch:16},{wch:24},{wch:16},{wch:18}];
   XLSX.utils.book_append_sheet(wb,ws4,'Hitung Profit');
+  const ws5=XLSX.utils.aoa_to_sheet(tagihanAoa());ws5['!cols']=[{wch:24},{wch:36},{wch:20},{wch:16},{wch:32}];
+  XLSX.utils.book_append_sheet(wb,ws5,'Tagihan Saldo Negatif');
   XLSX.writeFile(wb,'rekap-pesanan.xlsx');
 });
 
