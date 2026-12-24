@@ -306,7 +306,7 @@ input[type=text].pf-in.w{width:100%;text-align:left}
         <div class="stat"><span>Jumlah baris tampil</span><strong id="cCount">0</strong></div>
         <div class="stat"><span>Pesanan selesai (uang positif)</span><strong id="cDone">0</strong></div>
         <div class="stat"><span>Status lain tapi uang positif <i class="tipi" data-tip="Pesanan berstatus Cancel/Return dll yang uangnya positif. Sudah termasuk di uang cair."><i data-ic="info"></i></i></span><strong id="cTdk">Rp0</strong></div>
-        <div class="stat"><span>Penggantian dana platform <i class="tipi" data-tip="Sudah termasuk di uang cair."><i data-ic="info"></i></i></span><strong id="cAdj">Rp0</strong></div>
+        <div class="stat"><span>Subsidi &amp; penggantian dana platform <i class="tipi" data-tip="Sudah masuk hitungan. Subsidi kepuasan digabung ke nominal pesanan terkaitnya."><i data-ic="info"></i></i></span><strong id="cAdj">Rp0</strong></div>
       </div>
     </details>
 
@@ -584,6 +584,16 @@ function tagihanAoa(){
     ['TOTAL (tidak dihitung)','','',tagihanSum(l),'']];
 }
 
+/* ---------- subsidi kepuasan ----------
+   Digabung ke pesanan di kolom "ID pesanan terkait": nominalnya ditambahkan ke pesanan itu, memakai order ID, nama produk & owner-nya.
+   r.sk = daftar subsidi di pesanan itu (nominal & tanggal aslinya tetap dicatat).
+   Kalau pesanannya tidak ada di file income, subsidi tampil sebagai baris sendiri dengan order ID & nama produk pesanan itu. */
+const isSubsidi=i=>/^\s*subsidi kepuasan/i.test(i.jenis||'')&&isId(i.rel);
+const skSum=r=>(r.sk||[]).reduce((a,x)=>a+x.pay,0);
+const skText=r=>'subsidi kepuasan '+r.sk.map(x=>rp(x.pay)+' ('+(showDate(x.tglBayar)||'-')+')').join(' + ');
+const skRows=r=>r.sk.map(x=>({...r,sk:null,bayar:x.pay,tglBayar:x.tglBayar,statusAsli:'Subsidi kepuasan',ket:'ID subsidi: '+x.id+(r.skOnly?'':', sudah digabung ke nominal pesanan ini')}));
+const adjOf=r=>r.sk?skSum(r):(r.adj&&r.kel!=='est'?r.bayar:0);
+
 /* ---------- gabung data ---------- */
 function classify(r,isOrder){
   r.statusAsli=r.status;r.ket='';r.kel='nol';r.konv=false;r.kirim=false;
@@ -605,9 +615,19 @@ function rebuild(){
   if(!inc&&!ord){return}
   const rows=[];let skipAdj=0;
   state.tagihan=[];
+  const skBy=new Map();   // order ID terkait -> daftar subsidi
+  if(inc)for(const i of inc.values())if(isSubsidi(i)){const l=skBy.get(i.rel);if(l)l.push(i);else skBy.set(i.rel,[i])}
   if(inc){
     for(const [id,i] of inc){
       if(isTagihan(i)){state.tagihan.push(i);continue}   // hanya dicatat di tab Tagihan saldo negatif
+      if(isSubsidi(i)&&inc.has(i.rel))continue;           // digabung saat pesanannya diproses
+      if(isSubsidi(i)){                                   // pesanannya tidak ada di file income
+        const sk=skBy.get(i.rel);if(sk[0]!==i)continue;
+        const so=ord?ord.get(i.rel):null,pr=so?so.produk:ord?'(order tidak ditemukan di file Semua pesanan)':'(upload file Semua pesanan)';
+        const row=classify({id:i.rel,produk:pr,status:i.jenis,bayar:sk.reduce((a,x)=>a+x.pay,0),tglBuat:(so&&so.tglBuat)||i.tglBuat,tglBayar:i.tglBayar,inIncome:true,bases:so?so.bases:[pr],parts:so?so.parts:[pr],ong:0,aff:0,adj:true,sk,skOnly:true},false);
+        row.ket='Hanya '+skText(row)+'; pembayaran pesanannya sendiri tidak ada di file income';
+        rows.push(row);continue;
+      }
       const o=ord?ord.get(id):null;
       let status,produk;
       const isAdj=!!(i.jenis&&i.jenis!=='Pesanan'); // mis. Penggantian dana oleh platform: tetap dihitung walau tanpa pesanan di file
@@ -620,6 +640,14 @@ function rebuild(){
       if(o&&!isAdj)Object.assign(row,{sub:o.sub,tglKirim:o.tglKirim,nilai:o.nilai});
       if(isAdj){
         row.ket=(row.kel==='neg'?'Potongan, tidak masuk uang cair. ':'')+i.jenis+(i.rel?' (pesanan terkait: '+i.rel+(ro?', produk: '+ro.produk:'')+')':'')+(row.kel==='cair'?', dihitung sebagai saldo positif':'');
+      }
+      const sk=isAdj?null:skBy.get(id);
+      if(sk){
+        const own=row.bayar,tot=own+sk.reduce((a,x)=>a+x.pay,0);
+        row.sk=sk;row.bayar=tot;row.status=status;
+        if(own<=0&&tot>0){row.kel='cair';row.adj=true;row.statusAsli=status;row.status=sk[0].jenis;row.ket='Bukan penjualan, uang positif hanya dari subsidi.'}   // tidak dianggap pesanan selesai / profit
+        else classify(row,!!o);
+        row.ket=(row.ket?row.ket+' · ':'')+'Sudah termasuk '+skText(row)+', nominal pesanan sebelum subsidi '+rp(own);
       }
       rows.push(row);
     }
@@ -652,7 +680,7 @@ function rebuild(){
 function statusClass(s){if(s==='Cancel'||s==='Return/Refund'||s==='Potongan')return 'b-ret';return ['Selesai','Dikirim','Dibatalkan'].includes(s)?'b-'+s:'b-other'}
 /* Belum cair = paket sudah Selesai / Terkirim, tapi belum ada uang masuk maupun potongan di file income.
    Cancel & Return/Refund tidak ikut karena statusnya sudah diganti saat file pesanan dibaca. */
-const isBelum=r=>r.bayar===0&&!r.adj&&(r.status==='Selesai'||(r.status==='Dikirim'&&r.sub==='Terkirim'));
+const isBelum=r=>r.bayar===0&&!r.adj&&!r.sk&&(r.status==='Selesai'||(r.status==='Dikirim'&&r.sub==='Terkirim'));
 function belumNote(r){
   const d=r.tglKirim?Math.max(0,Math.floor((Date.now()-new Date(r.tglKirim+'T00:00:00'))/86400000)):null;
   return (r.tglKirim?'Terkirim '+showDate(r.tglKirim)+' ('+(d?d+' hari lalu':'hari ini')+')':'Tanggal terkirim tidak ada')+
@@ -721,7 +749,7 @@ function render(){
   $('cNet').textContent=rp(gross+neg);
   $('cEst').textContent=rp(f.reduce((a,r)=>a+(r.kirim?r.bayar:0),0));
   $('cTdk').textContent=rp(f.reduce((a,r)=>a+tdkOf(r),0));
-  $('cAdj').textContent=rp(f.reduce((a,r)=>a+(r.adj&&r.kel!=='est'?r.bayar:0),0));
+  $('cAdj').textContent=rp(f.reduce((a,r)=>a+adjOf(r),0));
   const rep=state.tab==='laporan',pro=state.tab==='profit',sal=state.tab==='saldo',tag=state.tab==='tagihan';
   $('report').style.display=rep?'block':'none';
   $('profit').style.display=pro?'block':'none';
@@ -798,7 +826,8 @@ function reportData(){
     if(r.kel==='cair')R.gross+=r.bayar;
     if(r.kel==='neg'){R.neg+=r.bayar;R.negRows.push(r)}
     if(r.konv){R.konv+=r.bayar;R.nKonv++;R.konvRows.push(r)}
-    if(r.adj){R.adj+=r.bayar;R.nAdj++;R.adjRows.push(r)}
+    if(r.sk){R.adj+=skSum(r);R.nAdj+=r.sk.length;R.adjRows.push(...skRows(r))}
+    else if(r.adj){R.adj+=r.bayar;R.nAdj++;R.adjRows.push(r)}
   }
   R.net=R.gross+R.neg;
   R.negRows.sort((a,b)=>a.bayar-b.bayar);
@@ -827,13 +856,13 @@ function renderReport(){
     row('Dikurangi: potongan negatif (rincian order ID di bawah)',R.negRows.length+' order',rp(R.neg),'neg')+
     row('UANG BERSIH','',rp(R.net),'total')+
     row('Info: sudah termasuk di uang cair, pesanan berstatus lain (Cancel/Return dll) tapi uang positif',R.nKonv+' order',rp(R.konv),'info')+
-    row('Info: sudah termasuk di uang cair, penggantian dana oleh platform',R.nAdj+' transaksi',rp(R.adj),'info')+
+    row('Info: sudah masuk hitungan di atas, subsidi kepuasan &amp; penggantian dana oleh platform',R.nAdj+' transaksi',rp(R.adj),'info')+
     row('Info: sudah termasuk di uang cair, status pesanan masih Dikirim',R.nKirim+' order',rp(R.kirim),'info')+
     row('Info, tidak dihitung: pembayaran tagihan (saldo negatif), lihat tab Tagihan saldo negatif',tagihanList().length+' tagihan',rp(tagihanSum(tagihanList())),'info')+
     `</tbody></table></div>`;
   h+=`<h3 class="rh">Rincian potongan negatif (tidak masuk uang cair, mengurangi uang bersih)</h3>`;
   h+=R.negRows.length?listTable(R.negRows):`<div class="rnote">Tidak ada nominal negatif pada data ini.</div>`;
-  h+=`<h3 class="rh">Rincian penggantian dana oleh platform (saldo positif)</h3>`;
+  h+=`<h3 class="rh">Rincian subsidi kepuasan &amp; penggantian dana oleh platform</h3>`;
   h+=R.adjRows.length?listTable(R.adjRows):`<div class="rnote">Tidak ada penggantian dana pada data ini.</div>`;
   h+=`<h3 class="rh">Rincian pesanan berstatus lain (Cancel/Return dll) tapi uang positif, dihitung selesai</h3>`;
   h+=R.konvRows.length?listTable(R.konvRows):`<div class="rnote">Tidak ada pesanan seperti ini pada data ini.</div>`;
@@ -882,7 +911,7 @@ function profitGroups(){
   for(const r of (state.base||[])){
     if(r.kel!=='cair'||r.adj)continue;
     const name=(r.parts&&r.parts.length?r.parts.map(x=>splitName(x,r.tglBuat)).sort((a,b)=>a<b?-1:a>b?1:0).join(' + '):splitName(r.produk,r.tglBuat));
-    const norm=Math.round((r.bayar-((r.ong||0)+(r.aff||0)))*100)/100;
+    const norm=Math.round((r.bayar-skSum(r)-((r.ong||0)+(r.aff||0)))*100)/100;   // subsidi tidak memecah kelompok, tapi tetap masuk total
     const key=name+'\u0001'+norm;
     let g=m.get(key);if(!g){g={name,norm,key,n:0,sum:0,ids:[],rows:[],min:Infinity,max:-Infinity};m.set(key,g)}
     g.n++;g.ids.push(r.id);g.rows.push({id:r.id,bayar:r.bayar,ong:r.ong||0,aff:r.aff||0,tb:r.tglBuat,tp:r.tglBayar});g.sum+=r.bayar;if(r.bayar<g.min)g.min=r.bayar;if(r.bayar>g.max)g.max=r.bayar;
@@ -1389,13 +1418,13 @@ function reportAoa(){
     ['Dikurangi: potongan negatif',E,R.negRows.length+' order',R.neg,E,E,E],
     ['UANG BERSIH',E,E,R.net,E,E,E],
     ['Info: sudah termasuk di uang cair, status lain (Cancel/Return dll) tapi uang positif',E,R.nKonv+' order',R.konv,E,E,E],
-    ['Info: sudah termasuk di uang cair, penggantian dana oleh platform',E,R.nAdj+' transaksi',R.adj,E,E,E],
+    ['Info: sudah masuk hitungan di atas, subsidi kepuasan & penggantian dana oleh platform',E,R.nAdj+' transaksi',R.adj,E,E,E],
     ['Info, tidak dihitung: estimasi pesanan Dikirim (belum cair)',E,R.nEst+' order',R.est,E,E,E],
     ['Info, tidak dihitung: pembayaran tagihan (saldo negatif)',E,tagihanList().length+' tagihan',tagihanSum(tagihanList()),E,E,E],
     b,
     ['RINCIAN POTONGAN NEGATIF',E,E,E,E,E,E],H,...lst(R.negRows),
     b,
-    ['RINCIAN PENGGANTIAN DANA OLEH PLATFORM (SALDO POSITIF)',E,E,E,E,E,E],H,...lst(R.adjRows),
+    ['RINCIAN SUBSIDI KEPUASAN & PENGGANTIAN DANA OLEH PLATFORM',E,E,E,E,E,E],H,...lst(R.adjRows),
     b,
     ['RINCIAN PESANAN STATUS LAIN TAPI UANG POSITIF (DIHITUNG SELESAI)',E,E,E,E,E,E],H,...lst(R.konvRows)
   ];
@@ -1426,10 +1455,12 @@ const LGKEY='rekapLedger';
 const lg={ent:new Map(),tr:[],start:'',msg:'',last:null,seen:new Set(),file:null};
 function lgIngest(rows){
   const hasOrd=!!state.orders,changed=[];let nNew=0,nUpd=0;const up=isoOf(new Date());
-  for(const r of rows){
+  // pesanan & subsidinya dicatat sebagai kejadian terpisah (digabung di lgCalc), supaya upload bertahap tidak dobel
+  const evs=rows.flatMap(r=>r.sk?[{...r,bayar:r.bayar-skSum(r)},...r.sk.map(x=>({...r,id:x.id,bayar:x.pay,tglBayar:x.tglBayar,rel:r.id}))]:[r]);
+  for(const r of evs){
     if(!r.inIncome||!r.bayar||!r.tglBayar)continue;
     const k=r.id+'|'+r.tglBayar,e=lg.ent.get(k),st=r.statusAsli;
-    if(!e){const n={k,id:r.id,tgl:r.tglBayar,amt:r.bayar,p:r.produk,st,b:r.bases||[],up};lg.ent.set(k,n);changed.push(n);nNew++}
+    if(!e){const n={k,id:r.id,tgl:r.tglBayar,amt:r.bayar,p:r.produk,st,b:r.bases||[],up,rel:r.rel||''};lg.ent.set(k,n);changed.push(n);nNew++}
     else if(e.amt!==r.bayar||(hasOrd&&(e.st!==st||JSON.stringify(r.bases||[])!==JSON.stringify(e.b||[])))){if(e.amt!==r.bayar)nUpd++;e.amt=r.bayar;if(hasOrd){e.st=st;e.p=r.produk;e.b=r.bases||e.b}changed.push(e)}
   }
   lg.last={nNew,nUpd,at:new Date().toLocaleString('id-ID')};
@@ -1443,7 +1474,10 @@ function lgCalc(){
   const ok=t=>!lg.start||t>=lg.start,days=new Map();
   const g=t=>{let d=days.get(t);if(!d){d={t,in:0,neg:0,out:0,n:0};days.set(t,d)}return d};
   let kirim=0,nk=0;const unk={n:0,s:0};
-  for(const e of lg.ent.values()){if(ex(e)||!ok(e.tgl))continue;const d=g(e.tgl);d.n++;if((e.b||[]).some(x=>x[0]!=='('&&!lg.seen.has(normName(x)))){unk.n++;unk.s+=e.amt}if(e.amt>0){d.in+=e.amt;if(e.st==='Dikirim'){kirim+=e.amt;nk++}}else d.neg+=e.amt}
+  const byId=new Map(),ents=[];
+  for(const e of lg.ent.values())if(!e.rel){const c={...e},o=byId.get(e.id);ents.push(c);if(!o||c.tgl>o.tgl)byId.set(e.id,c)}
+  for(const e of lg.ent.values())if(e.rel){const o=byId.get(e.rel);if(o)o.amt+=e.amt;else ents.push(e)}   // subsidi ikut pesanannya
+  for(const e of ents){if(ex(e)||!ok(e.tgl))continue;const d=g(e.tgl);d.n++;if((e.b||[]).some(x=>x[0]!=='('&&!lg.seen.has(normName(x)))){unk.n++;unk.s+=e.amt}if(e.amt>0){d.in+=e.amt;if(e.st==='Dikirim'){kirim+=e.amt;nk++}}else d.neg+=e.amt}
   for(const t of lg.tr)if(ok(t.tgl)&&(t.o||'2')===viewOwner)g(t.tgl).out+=t.amt;
   const arr=[...days.values()].sort((a,b)=>a.t<b.t?-1:1);let run=0;
   for(const d of arr){run+=d.in+d.neg-d.out;d.run=run}
