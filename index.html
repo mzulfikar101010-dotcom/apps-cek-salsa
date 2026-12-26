@@ -300,6 +300,7 @@ input[type=text].pf-in.w{width:100%;text-align:left}
       <div class="stat netc"><span>Uang bersih <i class="tipi" data-tip="Uang cair dikurangi potongan."><i data-ic="info"></i></i></span><strong id="cNet">Rp0</strong></div>
       <div class="stat estc"><span>Cair, status masih Dikirim <i class="tipi" data-tip="Pesanan berstatus Dikirim yang uangnya sudah positif. Sudah termasuk di uang cair dan saldo."><i data-ic="info"></i></i></span><strong id="cEst">Rp0</strong></div>
     </div>
+    <div class="hint" id="tagLine" style="display:none;margin:0 0 8px;font-size:13px"></div>
     <details class="more">
       <summary><i data-ic="chevron"></i> Rincian lainnya</summary>
       <div class="cards small">
@@ -356,7 +357,7 @@ input[type=text].pf-in.w{width:100%;text-align:left}
         <button class="tab" data-tab="laporan" data-tip="Laporan keuangan: uang cair, potongan, uang bersih">Laporan</button>
         <button class="tab" data-tab="saldo" data-tip="Saldo: uang cair dikurangi pengembalian dan transfer">Saldo</button>
         <button class="tab" data-tab="profit" data-tip="Hitung profit per kelompok barang">Profit</button>
-        <button class="tab" data-tab="tagihan" data-tip="Pembayaran tagihan (saldo negatif): hanya dicatat, tidak masuk hitungan mana pun">Tagihan saldo negatif <span id="nTagihan"></span></button>
+        <button class="tab" data-tab="tagihan" data-tip="Pembayaran tagihan (saldo negatif): pilih milik owner 1 atau owner 2 di sini">Tagihan saldo negatif <span id="nTagihan"></span></button>
       </div>
       <button class="ib primary" id="btnExcel" data-tip="Unduh semua tabel sebagai file Excel"><i data-ic="download"></i> Excel</button>
     </div>
@@ -563,25 +564,44 @@ function parseOrders(rows,h){
 
 /* ---------- pembayaran tagihan (saldo negatif) ----------
    Baris ini tidak punya pesanan terkait di file income, jadi tidak bisa dilacak dari order atau owner mana.
-   Dipisah di rebuild() sebelum masuk state.rows & buku saldo: hanya dicatat di tab sendiri, TIDAK ikut hitungan apa pun. */
+   Dipisah di rebuild(), bukan penjualan: TIDAK masuk uang cair, uang bersih, dan profit.
+   Pemiliknya (yang membayar tagihan) dipilih manual di tab ini. Setelah dipilih, nominalnya masuk saldo & laporan owner itu
+   sebagai baris terpisah. Pilihan hanya di memori halaman. */
+const tagOwn=new Map();   // ID tagihan -> '1' / '2'
+const tagihanMine=t=>{const o=tagOwn.get(t.id);return !!o&&($('fShowExcl').checked||o===viewOwner)};
+const tagTxt=t=>{const o=tagOwn.get(t.id);return o?'Owner '+o:'Belum dipilih'};
 const isTagihan=i=>/pembayaran tagihan.*saldo negatif/i.test(i.jenis||'');
 const tagihanList=()=>(state.tagihan||[]).filter(t=>(!rpPay.from||(t.tglBayar&&t.tglBayar>=rpPay.from))&&(!rpPay.to||(t.tglBayar&&t.tglBayar<=rpPay.to)))
   .sort((a,b)=>(b.tglBayar||'').localeCompare(a.tglBayar||'')||a.id.localeCompare(b.id));
 const tagihanSum=l=>l.reduce((a,t)=>a+t.pay,0);
 function renderTagihan(){
   const l=tagihanList(),th=(t,c)=>`<th class="${c||''}" style="cursor:default">${t}</th>`;
-  let h=`<div class="rnote">${esc(periodText())}. Hanya catatan: <b>tidak dihitung</b> di uang cair, potongan, uang bersih, laporan, profit, maupun saldo, karena file income tidak menyebut tagihan ini dari pesanan mana. Daftarnya sama untuk owner 1 dan owner 2, dan hanya mengikuti filter tanggal pembayaran.</div>`;
-  h+=`<div class="tablewrap"><table style="min-width:0"><thead><tr>${th('ID tagihan')}${th('Jenis transaksi')}${th('Tgl bayar')}${th('Nominal','num')}</tr></thead><tbody>`;
-  h+=l.map(t=>`<tr><td class="id">${esc(t.id)}</td><td>${esc(t.jenis)}</td><td>${showDate(t.tglBayar)||'-'}</td><td class="num">${rp(t.pay)}</td></tr>`).join('')||'<tr><td colspan="4" class="empty">Tidak ada pembayaran tagihan (saldo negatif) pada data ini.</td></tr>';
-  if(l.length)h+=`<tr><td colspan="3"><b>TOTAL (${l.length} tagihan, tidak dihitung)</b></td><td class="num"><b>${rp(tagihanSum(l))}</b></td></tr>`;
+  const sumOf=o=>tagihanSum(l.filter(t=>(tagOwn.get(t.id)||'')===o));
+  let h=`<div class="rnote">${esc(periodText())}. Pilih <b>owner yang membayar tagihan</b>. Nominalnya lalu masuk ke <b>Saldo</b> dan <b>Laporan</b> owner itu sebagai uang yang harus dikembalikan, bukan penjualan, jadi tidak mengubah uang cair, uang bersih, dan profit. Yang belum dipilih tidak dihitung. Pilihan hilang kalau halaman di-refresh. Klik lagi untuk membatalkan.</div>`;
+  h+=`<div class="tablewrap"><table style="min-width:0"><thead><tr>${th('ID tagihan')}${th('Jenis transaksi')}${th('Tgl bayar')}${th('Nominal','num')}${th('Milik (yang membayar)')}</tr></thead><tbody>`;
+  h+=l.map(t=>{const o=tagOwn.get(t.id);return `<tr><td class="id">${esc(t.id)}</td><td>${esc(t.jenis)}</td><td>${showDate(t.tglBayar)||'-'}</td><td class="num">${rp(t.pay)}</td><td><span class="xbtns"><button type="button" class="xb${o==='1'?' on1':''}" data-tid="${esc(t.id)}" data-to="1" aria-pressed="${o==='1'}">Owner 1</button><button type="button" class="xb${o==='2'?' on2':''}" data-tid="${esc(t.id)}" data-to="2" aria-pressed="${o==='2'}">Owner 2</button></span></td></tr>`}).join('')||'<tr><td colspan="5" class="empty">Tidak ada pembayaran tagihan (saldo negatif) pada data ini.</td></tr>';
+  if(l.length)h+=`<tr><td colspan="3"><b>TOTAL (${l.length} tagihan)</b></td><td class="num"><b>${rp(tagihanSum(l))}</b></td><td class="muted">Owner 1: ${rp(sumOf('1'))} · Owner 2: ${rp(sumOf('2'))} · Belum dipilih: ${rp(sumOf(''))}</td></tr>`;
   $('tagihan').innerHTML=h+'</tbody></table></div>';
   $('pager').innerHTML='';
 }
+$('tagihan').addEventListener('click',e=>{
+  const b=e.target.closest('[data-tid]');if(!b)return;
+  const id=b.dataset.tid,o=b.dataset.to;
+  if(tagOwn.get(id)===o)tagOwn.delete(id);else tagOwn.set(id,o);
+  render();
+});
+/* baris di bawah kartu: uang bersih + tagihan milik owner yang sedang dilihat (hanya saat tidak ada filter baris) */
+function renderTagLine(net){
+  const l=tagihanList().filter(tagihanMine),el=$('tagLine');
+  const plain=state.status==='Semua'&&!state.belum&&!$('fSearch').value.trim()&&!rpOrd.from&&!rpOrd.to&&state.selProd.size===state.allProds.length;
+  el.style.display=l.length&&plain?'block':'none';
+  if(l.length&&plain)el.innerHTML=`Uang bersih ${rp(net)} + ganti tagihan saldo negatif ${rp(tagihanSum(l))} = <b style="color:var(--text)">${rp(net+tagihanSum(l))}</b>`;
+}
 function tagihanAoa(){
   const l=tagihanList();
-  return [['ID Tagihan','Jenis Transaksi','Tanggal Pembayaran','Nominal','Keterangan'],
-    ...l.map(t=>[t.id,t.jenis,t.tglBayar,t.pay,'Hanya dicatat, tidak dihitung']),
-    ['TOTAL (tidak dihitung)','','',tagihanSum(l),'']];
+  return [['ID Tagihan','Jenis Transaksi','Tanggal Pembayaran','Nominal','Milik (yang membayar)'],
+    ...l.map(t=>[t.id,t.jenis,t.tglBayar,t.pay,tagTxt(t)]),
+    ['TOTAL','','',tagihanSum(l),'']];
 }
 
 /* ---------- subsidi kepuasan ----------
@@ -619,7 +639,7 @@ function rebuild(){
   if(inc)for(const i of inc.values())if(isSubsidi(i)){const l=skBy.get(i.rel);if(l)l.push(i);else skBy.set(i.rel,[i])}
   if(inc){
     for(const [id,i] of inc){
-      if(isTagihan(i)){state.tagihan.push(i);continue}   // hanya dicatat di tab Tagihan saldo negatif
+      if(isTagihan(i)){state.tagihan.push(i);continue}   // dicatat di tab Tagihan saldo negatif
       if(isSubsidi(i)&&inc.has(i.rel))continue;           // digabung saat pesanannya diproses
       if(isSubsidi(i)){                                   // pesanannya tidak ada di file income
         const sk=skBy.get(i.rel);if(sk[0]!==i)continue;
@@ -747,6 +767,7 @@ function render(){
   $('cGross').textContent=rp(gross);
   $('cNeg').textContent=rp(neg);
   $('cNet').textContent=rp(gross+neg);
+  renderTagLine(gross+neg);
   $('cEst').textContent=rp(f.reduce((a,r)=>a+(r.kirim?r.bayar:0),0));
   $('cTdk').textContent=rp(f.reduce((a,r)=>a+tdkOf(r),0));
   $('cAdj').textContent=rp(f.reduce((a,r)=>a+adjOf(r),0));
@@ -847,7 +868,7 @@ function listTable(rows){
   return h;
 }
 function renderReport(){
-  const R=reportData();
+  const R=reportData(),tm=tagihanList().filter(tagihanMine),tu=tagihanList().filter(t=>!tagOwn.has(t.id));
   const row=(a,b,c,cls)=>`<tr class="${cls||''}"><td>${a}</td><td class="num">${b}</td><td class="num ${cls==='neg'?'neg':''}">${c}</td></tr>`;
   let h=`<div class="rnote">${esc(periodText())}. Laporan ini mengikuti filter pencarian, produk, dan tanggal, tapi mengabaikan pilihan chip status.</div>`;
   h+=`<div class="tablewrap"><table class="rsum"><tbody>`+
@@ -855,10 +876,11 @@ function renderReport(){
     row('Uang cair masuk rekening','',rp(R.gross))+
     row('Dikurangi: potongan negatif (rincian order ID di bawah)',R.negRows.length+' order',rp(R.neg),'neg')+
     row('UANG BERSIH','',rp(R.net),'total')+
+    (tm.length?row('Ditambah: ganti tagihan saldo negatif yang dibayar owner ini (bukan penjualan)',tm.length+' tagihan',rp(tagihanSum(tm)))+row('UANG BERSIH + GANTI TAGIHAN','',rp(R.net+tagihanSum(tm)),'total'):'')+
     row('Info: sudah termasuk di uang cair, pesanan berstatus lain (Cancel/Return dll) tapi uang positif',R.nKonv+' order',rp(R.konv),'info')+
     row('Info: sudah masuk hitungan di atas, subsidi kepuasan &amp; penggantian dana oleh platform',R.nAdj+' transaksi',rp(R.adj),'info')+
     row('Info: sudah termasuk di uang cair, status pesanan masih Dikirim',R.nKirim+' order',rp(R.kirim),'info')+
-    row('Info, tidak dihitung: pembayaran tagihan (saldo negatif), lihat tab Tagihan saldo negatif',tagihanList().length+' tagihan',rp(tagihanSum(tagihanList())),'info')+
+    (tu.length?row('Info, tidak dihitung: tagihan saldo negatif yang belum dipilih owner-nya (pilih di tab Tagihan saldo negatif)',tu.length+' tagihan',rp(tagihanSum(tu)),'info'):'')+
     `</tbody></table></div>`;
   h+=`<h3 class="rh">Rincian potongan negatif (tidak masuk uang cair, mengurangi uang bersih)</h3>`;
   h+=R.negRows.length?listTable(R.negRows):`<div class="rnote">Tidak ada nominal negatif pada data ini.</div>`;
@@ -1405,7 +1427,7 @@ const danaNote=r=>r.kel==='est'?'Estimasi (belum cair)':r.kel==='neg'?'Potongan 
 function detailAoa(){return [HEAD,...state.filtered.map(r=>[r.id,r.produk,r.status,r.bayar,r.tglBuat,r.tglBayar,danaNote(r),state.belum?belumNote(r):r.ket])]}
 function produkAoa(){return [['Nama Produk','Jumlah Pesanan','Pesanan Selesai','Uang Cair','Potongan (negatif)','Uang Bersih','Estimasi (belum cair)','Status lain, uang positif (sudah termasuk uang cair)'],...groupData('produk').map(g=>[g.key,g.n,g.done,g.gross,g.neg,g.sum,g.est,g.tdk])]}
 function reportAoa(){
-  const R=reportData(),E='';
+  const R=reportData(),E='',tm=tagihanList().filter(tagihanMine),tu=tagihanList().filter(t=>!tagOwn.has(t.id));
   const lst=rows=>rows.map(r=>[r.id,r.produk,r.statusAsli,r.bayar,r.tglBuat,r.tglBayar,r.ket]);
   const H=['Order ID','Nama Produk','Status di File Pesanan','Nominal','Tanggal Pembuatan Pesanan','Tanggal Pembayaran','Keterangan'];
   const b=[E,E,E,E,E,E,E];
@@ -1417,10 +1439,11 @@ function reportAoa(){
     ['Uang cair masuk rekening',E,E,R.gross,E,E,E],
     ['Dikurangi: potongan negatif',E,R.negRows.length+' order',R.neg,E,E,E],
     ['UANG BERSIH',E,E,R.net,E,E,E],
+    ...(tm.length?[['Ditambah: ganti tagihan saldo negatif yang dibayar owner ini (bukan penjualan)',E,tm.length+' tagihan',tagihanSum(tm),E,E,E],['UANG BERSIH + GANTI TAGIHAN',E,E,R.net+tagihanSum(tm),E,E,E]]:[]),
     ['Info: sudah termasuk di uang cair, status lain (Cancel/Return dll) tapi uang positif',E,R.nKonv+' order',R.konv,E,E,E],
     ['Info: sudah masuk hitungan di atas, subsidi kepuasan & penggantian dana oleh platform',E,R.nAdj+' transaksi',R.adj,E,E,E],
     ['Info, tidak dihitung: estimasi pesanan Dikirim (belum cair)',E,R.nEst+' order',R.est,E,E,E],
-    ['Info, tidak dihitung: pembayaran tagihan (saldo negatif)',E,tagihanList().length+' tagihan',tagihanSum(tagihanList()),E,E,E],
+    ...(tu.length?[['Info, tidak dihitung: tagihan saldo negatif yang belum dipilih owner-nya',E,tu.length+' tagihan',tagihanSum(tu),E,E,E]]:[]),
     b,
     ['RINCIAN POTONGAN NEGATIF',E,E,E,E,E,E],H,...lst(R.negRows),
     b,
@@ -1472,27 +1495,29 @@ function lgIngest(rows){
 function lgCalc(){
   const sh=$('fShowExcl').checked,ex=e=>!sh&&hideBy(e.b);
   const ok=t=>!lg.start||t>=lg.start,days=new Map();
-  const g=t=>{let d=days.get(t);if(!d){d={t,in:0,neg:0,out:0,n:0};days.set(t,d)}return d};
+  const g=t=>{let d=days.get(t);if(!d){d={t,in:0,neg:0,tag:0,out:0,n:0};days.set(t,d)}return d};
   let kirim=0,nk=0;const unk={n:0,s:0};
   const byId=new Map(),ents=[];
   for(const e of lg.ent.values())if(!e.rel){const c={...e},o=byId.get(e.id);ents.push(c);if(!o||c.tgl>o.tgl)byId.set(e.id,c)}
   for(const e of lg.ent.values())if(e.rel){const o=byId.get(e.rel);if(o)o.amt+=e.amt;else ents.push(e)}   // subsidi ikut pesanannya
   for(const e of ents){if(ex(e)||!ok(e.tgl))continue;const d=g(e.tgl);d.n++;if((e.b||[]).some(x=>x[0]!=='('&&!lg.seen.has(normName(x)))){unk.n++;unk.s+=e.amt}if(e.amt>0){d.in+=e.amt;if(e.st==='Dikirim'){kirim+=e.amt;nk++}}else d.neg+=e.amt}
+  let tagU=0;for(const t of (state.tagihan||[])){if(!t.tglBayar||!ok(t.tglBayar))continue;if(!tagOwn.has(t.id))tagU+=t.pay;else if(tagihanMine(t)){const d=g(t.tglBayar);d.tag+=t.pay;d.n++}}
   for(const t of lg.tr)if(ok(t.tgl)&&(t.o||'2')===viewOwner)g(t.tgl).out+=t.amt;
   const arr=[...days.values()].sort((a,b)=>a.t<b.t?-1:1);let run=0;
-  for(const d of arr){run+=d.in+d.neg-d.out;d.run=run}
+  for(const d of arr){run+=d.in+d.neg+d.tag-d.out;d.run=run}
   const sum=k=>arr.reduce((a,d)=>a+d[k],0);
-  return {unk,arr:arr.reverse(),in:sum('in'),neg:sum('neg'),out:sum('out'),saldo:run,kirim,nk};
+  return {unk,tagU,tag:sum('tag'),arr:arr.reverse(),in:sum('in'),neg:sum('neg'),out:sum('out'),saldo:run,kirim,nk};
 }
 function lgRender(){
   const c=lgCalc(),N=new Intl.NumberFormat('id-ID').format;
-  let h=`<div class="cards"><div class="stat"><span>Uang masuk (sudah cair)</span><strong>${rp(c.in)}</strong></div><div class="stat tdkc"><span>Pengembalian / potongan</span><strong>${rp(c.neg)}</strong></div><div class="stat"><span>Sudah kamu transfer</span><strong>${rp(-c.out)}</strong></div><div class="stat netc"><span>SALDO owner ${viewOwner} (belum ditransfer)</span><strong>${rp(c.saldo)}</strong></div></div>`;
+  let h=`<div class="cards"${c.tag?' style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr))"':''}><div class="stat"><span>Uang masuk (sudah cair)</span><strong>${rp(c.in)}</strong></div><div class="stat tdkc"><span>Pengembalian / potongan</span><strong>${rp(c.neg)}</strong></div>${c.tag?`<div class="stat"><span>Ganti tagihan saldo negatif</span><strong>${rp(c.tag)}</strong></div>`:''}<div class="stat"><span>Sudah kamu transfer</span><strong>${rp(-c.out)}</strong></div><div class="stat netc"><span>SALDO owner ${viewOwner} (belum ditransfer)</span><strong>${rp(c.saldo)}</strong></div></div>`;
   if(c.unk.n)h+=`<div class="notice" style="display:block"><b>${c.unk.n} transaksi (${rp(c.unk.s)})</b> berasal dari produk yang belum kamu tentukan pemiliknya, sementara dihitung milik owner 2. <button class="btn" data-act="openprod">Atur produk</button></div>`;
+  if(c.tagU)h+=`<div class="notice" style="display:block">Tagihan saldo negatif <b>${rp(c.tagU)}</b> belum dipilih owner-nya, jadi belum masuk saldo siapa pun. <button class="btn" data-act="opentag">Pilih owner</button></div>`;
   h+=`<div class="rnote">Uang masuk sudah termasuk ${rp(c.kirim)} dari ${c.nk} pesanan yang statusnya masih Dikirim. ${lg.last?'Upload terakhir: '+esc(lg.last.at)+' ('+lg.last.nNew+' transaksi baru, '+lg.last.nUpd+' berubah).':'Upload file income + Semua pesanan untuk menambah data.'}</div>`;
   h+=`<div class="panel"><b>Catat transfer</b><div class="grid2" style="grid-template-columns:1fr 1fr 2fr auto auto"><div><label>Tanggal</label><input type="date" id="trT" value="${isoOf(new Date())}"></div><div><label>Nominal (Rp)</label><input type="text" id="trA" placeholder="${N(Math.max(0,Math.round(c.saldo)))}"></div><div><label>Catatan</label><input type="text" id="trN" placeholder="mis. transfer ke owner B"></div><button class="btn primary" data-act="addtr">Catat</button><button class="btn" data-act="fulltr" data-tip="Isi nominal sebesar seluruh saldo">Isi = saldo</button></div>`;
   if(lg.tr.some(t=>(t.o||'2')===viewOwner))h+=`<div class="tablewrap" style="margin-top:10px"><table><thead><tr><th style="cursor:default">Tanggal</th><th class="num" style="cursor:default">Nominal</th><th style="cursor:default">Catatan</th><th></th></tr></thead><tbody>${lg.tr.map((t,i)=>({t,i})).filter(({t})=>(t.o||'2')===viewOwner).sort((a,b)=>a.t.tgl<b.t.tgl?1:-1).map(({t,i})=>`<tr><td>${showDate(t.tgl)}</td><td class="num">${rp(t.amt)}</td><td>${esc(t.ket)}</td><td><button class="ib" data-act="deltr" data-i="${i}" data-tip="Hapus catatan ini">${ic('x')}</button></td></tr>`).join('')}</tbody></table></div>`;
   h+=`</div><div class="panel"><div class="grid2" style="grid-template-columns:1fr"><div><label>Saldo mulai dihitung dari tanggal bayar (kosong = semua data)</label><input type="date" id="lgStart" value="${esc(lg.start)}"></div></div><div class="hint">Transfer yang tanggalnya sebelum tanggal mulai tidak ikut dihitung.</div></div>`;
-  h+=`<div class="tablewrap"><table><thead><tr><th style="cursor:default">Tanggal bayar</th><th class="num" style="cursor:default">Transaksi</th><th class="num" style="cursor:default">Masuk</th><th class="num" style="cursor:default">Pengembalian</th><th class="num" style="cursor:default">Transfer</th><th class="num" style="cursor:default">Saldo berjalan</th></tr></thead><tbody>${c.arr.map(d=>`<tr><td>${showDate(d.t)}</td><td class="num">${d.n}</td><td class="num">${d.in?rp(d.in):'-'}</td><td class="num neg">${d.neg?rp(d.neg):'-'}</td><td class="num">${d.out?rp(-d.out):'-'}</td><td class="num"><b>${rp(d.run)}</b></td></tr>`).join('')||'<tr><td colspan="6" class="empty">Belum ada data. Upload file income dan Semua pesanan.</td></tr>'}</tbody></table></div>`;
+  h+=`<div class="tablewrap"><table><thead><tr><th style="cursor:default">Tanggal bayar</th><th class="num" style="cursor:default">Transaksi</th><th class="num" style="cursor:default">Masuk</th><th class="num" style="cursor:default">Pengembalian</th><th class="num" style="cursor:default">Ganti tagihan</th><th class="num" style="cursor:default">Transfer</th><th class="num" style="cursor:default">Saldo berjalan</th></tr></thead><tbody>${c.arr.map(d=>`<tr><td>${showDate(d.t)}</td><td class="num">${d.n}</td><td class="num">${d.in?rp(d.in):'-'}</td><td class="num neg">${d.neg?rp(d.neg):'-'}</td><td class="num">${d.tag?rp(d.tag):'-'}</td><td class="num">${d.out?rp(-d.out):'-'}</td><td class="num"><b>${rp(d.run)}</b></td></tr>`).join('')||'<tr><td colspan="7" class="empty">Belum ada data. Upload file income dan Semua pesanan.</td></tr>'}</tbody></table></div>`;
   $('saldo').innerHTML=h;
 }
 $('saldo').addEventListener('change',e=>{if(e.target.id==='lgStart'){lg.start=e.target.value;lgRender()}});
@@ -1500,6 +1525,7 @@ $('saldo').addEventListener('click',e=>{
   const b=e.target.closest('[data-act]');if(!b)return;const a=b.dataset.act;
   if(a==='fulltr'){$('trA').value=Math.max(0,Math.round(lgCalc().saldo))}
   else if(a==='openprod')xOpen();
+  else if(a==='opentag')document.querySelector('[data-tab=tagihan]').click();
   else if(a==='addtr'){
     const t=$('trT').value,v=parseNum($('trA').value);if(!t||!(v>0)){toast('Isi tanggal dan nominal');return}
     lg.tr.push({id:'T'+Date.now(),tgl:t,amt:v,ket:$('trN').value.trim(),o:viewOwner});lgRender();
